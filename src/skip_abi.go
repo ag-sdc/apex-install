@@ -4,8 +4,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+)
+
+// Skip ABI bitmask flags (0bABC, 0..7):
+// A (bit 2, 4) = Bionic, B (bit 1, 2) = leftover NDK, C (bit 0, 1) = VNDK.
+// Bit = 1 means skip the local NDK/VNDK library and resolve online;
+// Bit = 0 means use the local NDK/VNDK library (no online fetch).
+const (
+	SkipABIVNDK   uint8 = 1 << 0 // 0b001 (C)
+	SkipABINDK    uint8 = 1 << 1 // 0b010 (B)
+	SkipABIBionic uint8 = 1 << 2 // 0b100 (A)
+	SkipABIMask   uint8 = 0b111  // valid mask range: 0..7
 )
 
 // Level 1: Bionic libc and related libs provided by android-ndk
@@ -221,24 +233,33 @@ func getVndkLibs(apiLevel int) map[string]bool {
 	}
 	sdkRoots = append(sdkRoots, "/opt/android-sdk")
 
-	// Possible version folders: if apiLevel > 0, check v<apiLevel> first; otherwise check available v*
-	var versionPatterns []string
-	if apiLevel > 0 {
-		versionPatterns = append(versionPatterns, fmt.Sprintf("v%d", apiLevel))
-	}
-
 	for _, root := range sdkRoots {
 		vndkBase := filepath.Join(root, "vndk")
 		if _, err := os.Stat(vndkBase); err != nil {
 			continue
 		}
 
-		if len(versionPatterns) > 0 {
-			for _, vp := range versionPatterns {
-				vDir := filepath.Join(vndkBase, vp)
-				if _, err := os.Stat(vDir); err == nil {
-					scanVndkDir(vDir, result)
+		if apiLevel > 0 {
+			exactDir := filepath.Join(vndkBase, fmt.Sprintf("v%d", apiLevel))
+			if _, err := os.Stat(exactDir); err == nil {
+				scanVndkDir(exactDir, result)
+				continue
+			}
+			// Fallback to nearest lower v<N> (N < apiLevel)
+			bestVer := -1
+			bestDir := ""
+			if entries, err := os.ReadDir(vndkBase); err == nil {
+				for _, e := range entries {
+					if e.IsDir() && strings.HasPrefix(e.Name(), "v") {
+						if ver, convErr := strconv.Atoi(strings.TrimPrefix(e.Name(), "v")); convErr == nil && ver < apiLevel && ver > bestVer {
+							bestVer = ver
+							bestDir = filepath.Join(vndkBase, e.Name())
+						}
+					}
 				}
+			}
+			if bestDir != "" {
+				scanVndkDir(bestDir, result)
 			}
 		} else {
 			// Find all v* directories under vndkBase
@@ -300,25 +321,27 @@ func parseCustomSkipAbis(entries []string) map[string]bool {
 	return custom
 }
 
-// IsSatisfiedLibLevel checks if a library target is provided by the base Android system
-// according to the specified skip ABI level (0..3) and any custom skipped libraries.
-func IsSatisfiedLibLevel(target string, level int, apiLevel int, custom map[string]bool) bool {
+// IsSatisfiedLibLevel checks if a library target is satisfied by the local NDK/VNDK
+// according to the 0bABC bitmask (0..7) and any custom skipped libraries.
+// Bit=0 means satisfied locally (do not fetch online); Bit=1 means skip local and fetch online.
+func IsSatisfiedLibLevel(target string, mask int, apiLevel int, custom map[string]bool) bool {
 	if custom != nil && custom[target] {
 		return true
 	}
-	switch level {
-	case 0:
-		return false
-	case 1:
-		return bionicABI[target]
-	case 2:
-		return bionicABI[target] || ndkABI[target]
-	default: // 3 and above
-		return bionicABI[target] || ndkABI[target] || getVndkLibs(apiLevel)[target]
+	m := uint8(mask) & SkipABIMask
+	if bionicABI[target] {
+		return (m & SkipABIBionic) == 0
 	}
+	if ndkABI[target] {
+		return (m & SkipABINDK) == 0
+	}
+	if getVndkLibs(apiLevel)[target] {
+		return (m & SkipABIVNDK) == 0
+	}
+	return false
 }
 
-// IsSatisfiedLib checks if a library target is provided by the base Android system (default Level 2).
+// IsSatisfiedLib checks if a library target is provided by the base Android system (default 0b000).
 func IsSatisfiedLib(target string) bool {
-	return IsSatisfiedLibLevel(target, 2, 0, nil)
+	return IsSatisfiedLibLevel(target, 0, 0, nil)
 }

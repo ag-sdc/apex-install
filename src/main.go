@@ -1451,8 +1451,8 @@ func main() {
 	pflag.IntVar(apiLevel, "api", 0, "Highest API level to download (alias for --api-level)")
 	apiLevelExact := pflag.Int("api-level-exact", 0, "Filter packages strictly to an exact Android API level (takes precedence over --api-level)")
 	pflag.IntVar(apiLevelExact, "api-exact", 0, "Filter packages strictly to an exact Android API level (alias for --api-level-exact)")
-	skipAbiLevel := pflag.Int("skip-abi-level", 2, "Skip ABI level (0: none, 1: bionic libc, 2: all NDK [default], 3: NDK + VNDK)")
-	disableSkipAbis := pflag.Bool("disable-skip-abis", false, "Alias for --skip-abi-level 0 (do not skip any ABIs)")
+	skipAbiLevel := pflag.Int("skip-abi-level", 0, "Skip ABI bitmask 0bABC (0-7): bit 2 (4)=bionic, bit 1 (2)=NDK, bit 0 (1)=VNDK (1=skip local & fetch online, 0=use local; default 0)")
+	disableSkipAbis := pflag.Bool("disable-skip-abis", false, "Alias for --skip-abi-level 0 (use local NDK/VNDK; no online ABI fetch)")
 	skipAbiCustom := pflag.StringSlice("skip-abi-custom", nil, "Custom libraries to skip (path, lib:path, or lib name, comma-separated or repeated)")
 	
 	pflag.Usage = func() {
@@ -1694,6 +1694,10 @@ func main() {
 	effectiveSkipAbiLevel := *skipAbiLevel
 	if *disableSkipAbis && !pflag.CommandLine.Changed("skip-abi-level") {
 		effectiveSkipAbiLevel = 0
+	}
+	if effectiveSkipAbiLevel < 0 || effectiveSkipAbiLevel > 7 {
+		fmt.Fprintf(os.Stderr, "Error: --skip-abi-level must be between 0 and 7 (0bABC), got %d\n", effectiveSkipAbiLevel)
+		os.Exit(1)
 	}
 	customSkippedMap := parseCustomSkipAbis(*skipAbiCustom)
 	effectiveApiLevel := 0

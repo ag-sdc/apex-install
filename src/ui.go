@@ -234,9 +234,10 @@ options:
       --api-level-exact <level>
                            filter packages strictly to an exact Android API level
       --api-exact <level>  alias for --api-level-exact
-      --skip-abi-level <level>
-                           skip ABI level (0: none, 1: bionic libc, 2: all NDK [default], 3: NDK + VNDK)
-      --disable-skip-abis  alias for --skip-abi-level 0 (do not skip any ABIs)
+      --skip-abi-level <mask>
+                           skip ABI bitmask 0bABC (0-7): A(4)=bionic, B(2)=NDK, C(1)=VNDK
+                           (1=skip local & fetch online, 0=use local; default 0)
+      --disable-skip-abis  alias for --skip-abi-level 0 (no online ABI fetch)
       --skip-abi-custom <libs>
                            custom libraries to skip (comma-separated or repeated)
 `)

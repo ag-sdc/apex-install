@@ -7,58 +7,73 @@ import (
 )
 
 func TestIsSatisfiedLibLevel(t *testing.T) {
-	// Level 0: None skipped
-	for _, lib := range []string{"libc.so", "libm.so", "liblog.so", "libvulkan.so", "libbase.so", "libcustom.so"} {
-		if IsSatisfiedLibLevel(lib, 0, 0, nil) {
-			t.Errorf("Level 0 should not satisfy %s", lib)
+	// 0 (0b000): Nothing skipped locally -> all Bionic, NDK, and VNDK libs are satisfied locally
+	satisfiedAt0 := []string{"libc.so", "libm.so", "libdl.so", "liblog.so", "libvulkan.so", "libandroid.so", "libEGL.so", "libcutils.so", "libbase.so", "libhidlbase.so", "libutils.so"}
+	for _, lib := range satisfiedAt0 {
+		if !IsSatisfiedLibLevel(lib, 0, 0, nil) {
+			t.Errorf("Mask 0 (0b000) should satisfy %s locally", lib)
 		}
 	}
+	if IsSatisfiedLibLevel("libcompletely_custom_nonexistent.so", 0, 0, nil) {
+		t.Errorf("Mask 0 should NOT satisfy unknown library")
+	}
 
-	// Level 1: Only Bionic libc and related NDK libs
-	level1Expected := []string{"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libc++.so", "libc++_shared.so"}
-	for _, lib := range level1Expected {
+	// 1 (0b001): C=1 -> skip local VNDK (fetch online), keep Bionic & NDK local
+	for _, lib := range []string{"libc.so", "liblog.so", "libvulkan.so"} {
 		if !IsSatisfiedLibLevel(lib, 1, 0, nil) {
-			t.Errorf("Level 1 should satisfy %s", lib)
+			t.Errorf("Mask 1 (0b001) should satisfy %s locally", lib)
 		}
 	}
-	level1NotExpected := []string{"liblog.so", "libvulkan.so", "libandroid.so", "libbase.so", "libcustom.so"}
-	for _, lib := range level1NotExpected {
+	for _, lib := range []string{"libbase.so", "libhidlbase.so", "libutils.so"} {
 		if IsSatisfiedLibLevel(lib, 1, 0, nil) {
-			t.Errorf("Level 1 should NOT satisfy %s", lib)
+			t.Errorf("Mask 1 (0b001) should NOT satisfy VNDK %s locally (should fetch online)", lib)
 		}
 	}
 
-	// Level 2: All Android NDK libs (default)
-	level2Expected := []string{"libc.so", "libm.so", "liblog.so", "libvulkan.so", "libandroid.so", "libEGL.so", "libcutils.so"}
-	for _, lib := range level2Expected {
+	// 2 (0b010): B=1 -> skip local leftover NDK (fetch online), keep Bionic & VNDK local
+	for _, lib := range []string{"libc.so", "libbase.so"} {
 		if !IsSatisfiedLibLevel(lib, 2, 0, nil) {
-			t.Errorf("Level 2 should satisfy %s", lib)
+			t.Errorf("Mask 2 (0b010) should satisfy %s locally", lib)
 		}
 	}
-	level2NotExpected := []string{"libbase.so", "libhidlbase.so", "libutils.so", "libcustom.so"}
-	for _, lib := range level2NotExpected {
+	for _, lib := range []string{"liblog.so", "libvulkan.so", "libandroid.so", "libEGL.so", "libcutils.so"} {
 		if IsSatisfiedLibLevel(lib, 2, 0, nil) {
-			t.Errorf("Level 2 should NOT satisfy %s", lib)
+			t.Errorf("Mask 2 (0b010) should NOT satisfy NDK %s locally", lib)
 		}
 	}
 
-	// Level 3: All NDK + VNDK libs
-	level3Expected := []string{"libc.so", "liblog.so", "libvulkan.so", "libbase.so", "libhidlbase.so", "libutils.so"}
-	for _, lib := range level3Expected {
-		if !IsSatisfiedLibLevel(lib, 3, 0, nil) {
-			t.Errorf("Level 3 should satisfy %s", lib)
+	// 3 (0b011): B=1, C=1 -> skip local NDK + VNDK, keep Bionic local
+	if !IsSatisfiedLibLevel("libc.so", 3, 0, nil) {
+		t.Errorf("Mask 3 (0b011) should satisfy libc.so locally")
+	}
+	for _, lib := range []string{"liblog.so", "libbase.so"} {
+		if IsSatisfiedLibLevel(lib, 3, 0, nil) {
+			t.Errorf("Mask 3 (0b011) should NOT satisfy %s locally", lib)
 		}
 	}
-	if IsSatisfiedLibLevel("libcompletely_custom_nonexistent.so", 3, 0, nil) {
-		t.Errorf("Level 3 should NOT satisfy unknown library")
+
+	// 4 (0b100): A=1 -> skip local Bionic, keep NDK & VNDK local
+	for _, lib := range []string{"libc.so", "libm.so", "libdl.so", "libc++_shared.so"} {
+		if IsSatisfiedLibLevel(lib, 4, 0, nil) {
+			t.Errorf("Mask 4 (0b100) should NOT satisfy Bionic %s locally", lib)
+		}
+	}
+	for _, lib := range []string{"liblog.so", "libbase.so"} {
+		if !IsSatisfiedLibLevel(lib, 4, 0, nil) {
+			t.Errorf("Mask 4 (0b100) should satisfy %s locally", lib)
+		}
 	}
 
-	// Backward-compatible IsSatisfiedLib should match Level 2
-	if !IsSatisfiedLib("libc.so") || !IsSatisfiedLib("liblog.so") {
-		t.Errorf("IsSatisfiedLib should satisfy libc.so and liblog.so")
+	// 7 (0b111): A=1, B=1, C=1 -> skip all local ABIs (fetch everything online)
+	for _, lib := range satisfiedAt0 {
+		if IsSatisfiedLibLevel(lib, 7, 0, nil) {
+			t.Errorf("Mask 7 (0b111) should NOT satisfy %s locally", lib)
+		}
 	}
-	if IsSatisfiedLib("libbase.so") {
-		t.Errorf("IsSatisfiedLib should not satisfy libbase.so")
+
+	// Default IsSatisfiedLib should match Mask 0 (0b000)
+	if !IsSatisfiedLib("libc.so") || !IsSatisfiedLib("liblog.so") || !IsSatisfiedLib("libbase.so") {
+		t.Errorf("IsSatisfiedLib should satisfy libc.so, liblog.so, and libbase.so")
 	}
 }
 
@@ -94,15 +109,15 @@ func TestParseCustomSkipAbis(t *testing.T) {
 		t.Errorf("unexpected library in custom map: libnotthere.so")
 	}
 
-	// Verify custom override works even at Level 0
-	if !IsSatisfiedLibLevel("libcustom1.so", 0, 0, custom) {
-		t.Errorf("custom skip should satisfy libcustom1.so even at Level 0")
+	// Verify custom override works even at Mask 7 (0b111)
+	if !IsSatisfiedLibLevel("libcustom1.so", 7, 0, custom) {
+		t.Errorf("custom skip should satisfy libcustom1.so even at Mask 7")
 	}
-	if !IsSatisfiedLibLevel("libmapped.so", 0, 0, custom) {
-		t.Errorf("custom skip should satisfy libmapped.so even at Level 0")
+	if !IsSatisfiedLibLevel("libmapped.so", 7, 0, custom) {
+		t.Errorf("custom skip should satisfy libmapped.so even at Mask 7")
 	}
-	if IsSatisfiedLibLevel("libc.so", 0, 0, custom) {
-		t.Errorf("Level 0 should NOT satisfy libc.so when not in custom list")
+	if IsSatisfiedLibLevel("libc.so", 7, 0, custom) {
+		t.Errorf("Mask 7 should NOT satisfy libc.so when not in custom list")
 	}
 }
 
