@@ -7,8 +7,10 @@ if not sysconfdir.startswith('/')
   sysconfdir = get_option('prefix') / sysconfdir
 endif
 
+# NOTE: the Go sources are listed explicitly: the custom_target builds a file
+# list (not the ./src package), so every new src/*.go must be added here.
 exe = custom_target('apexm',
-  input: ['src/main.go', 'src/config.go', 'src/types.go', 'src/network.go', 'src/database.go', 'src/resolve.go', 'src/install.go', 'src/skip_abi.go', 'src/ui.go'],
+  input: ['src/main.go', 'src/config.go', 'src/types.go', 'src/network.go', 'src/database.go', 'src/resolve.go', 'src/install.go', 'src/scope.go', 'src/skip_abi.go', 'src/ui.go'],
   output: 'apexm',
   command: [go, 'build', '-ldflags', '-X main.Sysconfdir=' + sysconfdir, '-o', '@OUTPUT@', '@INPUT@'],
   build_by_default: true,
