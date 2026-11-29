@@ -218,7 +218,9 @@ func printHelp(op string) {
 options:
   -c, --config <path>      set an alternate configuration file
   -d, --download           download packages but do not install/mount anything
-  -i, --isolated           isolated mode: ignore system states (user) or operate on rootdir (system)
+      --system             force system scope (/apex); default scope is the user tree
+  -m, --get-root-dir       print the effective install root (or package root)
+      --merge              build the merged symlink farm (system scope only)
   -l, --library            treat targets as library names instead of package names
   -n, --name               show only package name or restrict search strictly to package name
   -r, --rootdir <path>     root directory for isolated system operations
@@ -245,8 +247,9 @@ options:
 		fmt.Print(`usage:  apexm {-Q --query} [options] [package(s)]
 options:
   -c, --config <path>      set an alternate configuration file
-  -i, --isolated           isolated mode: ignore system states (user) or operate on rootdir (system)
+      --system             force system scope (/apex); default scope is the user tree
   -l, --library            query installed packages for a library name
+  -m, --get-root-dir       print the install root, or the root of the given package
   -n, --name               show only package name or restrict search strictly to package name
   -r, --rootdir <path>     root directory for isolated system operations
   -s, --search             search locally-installed packages for matching strings
@@ -263,7 +266,7 @@ options:
 		fmt.Print(`usage:  apexm {-R --remove} [options] <package(s)>
 options:
   -c, --config <path>      set an alternate configuration file
-  -i, --isolated           isolated mode: ignore system states (user) or operate on rootdir (system)
+      --system             force system scope (/apex); default scope is the user tree
   -r, --rootdir <path>     root directory for isolated system operations
   -v, --verbose            be verbose
   -y, --noconfirm          do not ask for any confirmation
@@ -272,7 +275,7 @@ options:
 		fmt.Print(`usage:  apexm {-U --upgrade} [options] <file(s)>
 options:
   -c, --config <path>      set an alternate configuration file
-  -i, --isolated           isolated mode: ignore system states (user) or operate on rootdir (system)
+      --system             force system scope (/apex); default scope is the user tree
   -r, --rootdir <path>     root directory for isolated system operations
   -v, --verbose            be verbose
   -y, --noconfirm          do not ask for any confirmation

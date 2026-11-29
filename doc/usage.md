@@ -54,7 +54,9 @@ apexm install com.android.vulkan@1300
 * `-y, --noconfirm`: Skip interactive prompts (auto-selects defaults).
 * `--config <path>`: Specify a custom configuration file path.
 * `--verbose`: Enable verbose output for debugging.
-* `--isolated`: Run in isolated mode for build environments, keeping everything local to the rootdir.
+* `--system`: Force system scope (`/apex`). User scope is the default, even as root; system scope is selected automatically on Android/Bionic systems or when `--rootdir` is given.
+* `--merge`: Build the merged symlink farm in `merge_path`. Disabled by default and never available in user scope.
+* `-Qm, --get-root-dir`: Print the effective install root (`<install_path>/<api>/<arch>/<microarch>`), or the root directory of a package when a target is given.
 * `--rootdir <path>`: Specify the base directory for APEX storage and mounts (default is `/apex` for root, `~/.apex` for user).
 * `--arch <architecture>`: Force the tool to query a specific architecture.
 * `--max-microarch <level>`: Specify the highest microarchitecture level to download (e.g. `v3` for `x86_64` or `v8_2` for `aarch64`).

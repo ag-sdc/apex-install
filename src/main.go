@@ -34,6 +34,10 @@ func copyFile(src, dst string) error {
 }
 
 var ActiveConfig ContextConfig
+var SystemScope bool
+var CliAPILevel int
+var CliArch string
+var CliMicroArch string
 var VerboseMode bool
 var DownloadOnlyMode bool
 var NoConfirmMode bool
@@ -282,6 +286,7 @@ func handleInit() {
 		versionCode string
 		dirName     string
 		targetDir   string
+		place       pkgPlacement
 	}
 
 	bestPkgs := make(map[string]downloadedPkg)
@@ -291,8 +296,11 @@ func handleInit() {
 			continue
 		}
 		dirName := entry.Name()
-		var rawName string
-		if strings.HasSuffix(dirName, ".apex") {
+		var rawName, metaStr string
+		if idx := strings.Index(dirName, "%"); idx >= 0 {
+			rawName = dirName[:idx]
+			metaStr = dirName[idx+1:]
+		} else if strings.HasSuffix(dirName, ".apex") {
 			rawName = strings.TrimSuffix(dirName, ".apex")
 		} else if strings.HasSuffix(dirName, ".capex") {
 			rawName = strings.TrimSuffix(dirName, ".capex")
@@ -313,11 +321,15 @@ func handleInit() {
 			versionCode = rawName[idx+1:]
 		}
 
+		place := pkgPlacement{Version: versionCode, DownloadDir: dirName}
+		place.Arch, place.MicroArch, place.APILevel = parseScopeMeta(metaStr)
+
 		pkg := downloadedPkg{
 			baseName:    baseName,
 			versionCode: versionCode,
 			dirName:     dirName,
 			targetDir:   targetDir,
+			place:       place,
 		}
 
 		existing, found := bestPkgs[baseName]
@@ -332,7 +344,7 @@ func handleInit() {
 
 	for baseName, pkg := range bestPkgs {
 		LogV("Initializing %s (versionCode %s)...", baseName, pkg.versionCode)
-		if err := installLocalApex(baseName, pkg.targetDir); err != nil {
+		if err := installLocalApex(baseName, pkg.targetDir, pkg.place); err != nil {
 			fmt.Printf("Failed to initialize %s: %v\n", baseName, err)
 		}
 	}
@@ -360,7 +372,7 @@ func appendUniqueExpandedPath(list *[]string, seen map[string]bool, raw string) 
 	}
 }
 
-func collectLocalQueryOptions(apexConfig *ApexConfig, isRoot, isolated bool, rootDir string) localQueryOptions {
+func collectLocalQueryOptions(apexConfig *ApexConfig, systemScope bool, rootDir string, apiLevel int, arch, march string) localQueryOptions {
 	var opts localQueryOptions
 	seenInstall := make(map[string]bool)
 	seenMerge := make(map[string]bool)
@@ -379,11 +391,17 @@ func collectLocalQueryOptions(apexConfig *ApexConfig, isRoot, isolated bool, roo
 		appendUniqueExpandedPath(&opts.dbCacheDirs, seenCache, filepath.Join(rootDir, "var", "cache", "apex", "sync"))
 	}
 
+	// Scoped root first (api/arch/microarch specific), then the bare install
+	// root as a legacy fallback, so both layouts resolve.
+	scoped := installRootFor(ActiveConfig.InstallPath, apiLevel, arch, march, systemScope)
+	appendUniqueExpandedPath(&opts.installPaths, seenInstall, scoped)
 	appendUniqueExpandedPath(&opts.installPaths, seenInstall, ActiveConfig.InstallPath)
-	appendUniqueExpandedPath(&opts.mergePaths, seenMerge, ActiveConfig.MergePath)
+	if ActiveConfig.MergePath != "" {
+		appendUniqueExpandedPath(&opts.mergePaths, seenMerge, ActiveConfig.MergePath)
+	}
 	appendUniqueExpandedPath(&opts.dbCacheDirs, seenCache, ActiveConfig.DBCacheDir)
 
-	if !isRoot && !isolated && apexConfig != nil {
+	if !systemScope && apexConfig != nil {
 		appendUniqueExpandedPath(&opts.installPaths, seenInstall, apexConfig.Root.InstallPath)
 		appendUniqueExpandedPath(&opts.mergePaths, seenMerge, apexConfig.Root.MergePath)
 		appendUniqueExpandedPath(&opts.dbCacheDirs, seenCache, apexConfig.Root.DBCacheDir)
@@ -414,32 +432,35 @@ func listInstalledPackageDirs(installPaths []string) []installedDirEntry {
 	seen := make(map[string]bool)
 
 	for _, root := range installPaths {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			pkgName := entry.Name()
-			if strings.HasPrefix(pkgName, ".") || seen[pkgName] {
+		// Walk nested scope directories (<api>/<arch>/<microarch>) as well as
+		// the root itself, so both the scoped and the legacy layout resolve.
+		for _, dir := range scopeDirsUnder(root, 3) {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
 				continue
 			}
-			pkgDir := filepath.Join(root, pkgName)
-			info, err := os.Stat(pkgDir)
-			if err != nil || !info.IsDir() {
-				continue
+			for _, entry := range entries {
+				if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || isScopeDir(entry.Name()) {
+					continue
+				}
+				pkgName := splitPkgDirName(entry.Name())
+				if seen[pkgName] {
+					continue
+				}
+				pkgDir := filepath.Join(dir, entry.Name())
+				sub, err := os.ReadDir(pkgDir)
+				if err != nil || len(sub) == 0 {
+					continue
+				}
+				if isMergedSystemSubdir(entry.Name()) && !hasApexManifest(pkgDir) {
+					continue
+				}
+				seen[pkgName] = true
+				result = append(result, installedDirEntry{
+					pkgName: pkgName,
+					dir:     pkgDir,
+				})
 			}
-			if isMergedSystemSubdir(pkgName) && !hasApexManifest(pkgDir) {
-				continue
-			}
-			sub, err := os.ReadDir(pkgDir)
-			if err != nil || len(sub) == 0 {
-				continue
-			}
-			seen[pkgName] = true
-			result = append(result, installedDirEntry{
-				pkgName: pkgName,
-				dir:     pkgDir,
-			})
 		}
 	}
 
@@ -1423,7 +1444,7 @@ func main() {
 
 	configFlag := pflag.StringP("config", "c", "", "Config file path")
 	verboseFlag := pflag.BoolP("verbose", "v", false, "Verbose logging")
-	
+
 	installMode := pflag.BoolP("install", "S", false, "Install packages")
 	syncFlag := pflag.Bool("sync", false, "Install packages")
 	upgradeMode := pflag.BoolP("upgrade", "U", false, "Upgrade/install local packages from files")
@@ -1434,7 +1455,10 @@ func main() {
 	listMode := pflag.Bool("list", false, "List all installed packages")
 	filesSearchFlag := pflag.BoolP("files", "F", false, "Query the file database (<repo>.files.zst) for packages owning files")
 
-	isolatedFlag := pflag.BoolP("isolated", "i", false, "Isolated mode: ignore system states (user) or operate on rootdir (system)")
+	isolatedFlag := pflag.BoolP("isolated", "i", false, "Deprecated alias for --system (kept for compatibility)")
+	systemFlag := pflag.Bool("system", false, "Force system scope (/apex) instead of the default user scope")
+	mergeFlag := pflag.Bool("merge", false, "Build the merged symlink farm in merge_path (system scope only)")
+	getRootDirFlag := pflag.BoolP("get-root-dir", "m", false, "Print the effective install root (or the package root when a target is given)")
 	rootDirFlag := pflag.StringP("rootdir", "r", "", "Root directory for isolated system operations")
 
 	updateFlag := pflag.BoolP("update", "u", false, "Update local repository databases (and override installed)")
@@ -1454,7 +1478,7 @@ func main() {
 	skipAbiLevel := pflag.Int("skip-abi-level", 0, "Skip ABI bitmask 0bABC (0-7): bit 2 (4)=bionic, bit 1 (2)=NDK, bit 0 (1)=VNDK (1=skip local & fetch online, 0=use local; default 0)")
 	disableSkipAbis := pflag.Bool("disable-skip-abis", false, "Alias for --skip-abi-level 0 (use local NDK/VNDK; no online ABI fetch)")
 	skipAbiCustom := pflag.StringSlice("skip-abi-custom", nil, "Custom libraries to skip (path, lib:path, or lib name, comma-separated or repeated)")
-	
+
 	pflag.Usage = func() {
 		op := detectOpFromArgs(os.Args[1:])
 		printHelp(op)
@@ -1470,13 +1494,27 @@ func main() {
 	NoProgressBar = *noprogressbarFlag
 
 	modesActive := 0
-	if *installMode { modesActive++ }
-	if *upgradeMode { modesActive++ }
-	if *removeMode { modesActive++ }
-	if *localMode { modesActive++ }
-	if *initMode { modesActive++ }
-	if *listMode { modesActive++ }
-	if *filesSearchFlag { modesActive++ }
+	if *installMode {
+		modesActive++
+	}
+	if *upgradeMode {
+		modesActive++
+	}
+	if *removeMode {
+		modesActive++
+	}
+	if *localMode {
+		modesActive++
+	}
+	if *initMode {
+		modesActive++
+	}
+	if *listMode {
+		modesActive++
+	}
+	if *filesSearchFlag {
+		modesActive++
+	}
 
 	if modesActive > 1 {
 		fmt.Fprintln(os.Stderr, "error: only one operation may be used at a time")
@@ -1491,14 +1529,26 @@ func main() {
 
 	var apexConfig *ApexConfig
 	var err error
-	
+
 	defaultGlobalConfig := filepath.Join(Sysconfdir, "apex", "apex.conf")
 	isRoot := os.Geteuid() == 0
 
-	if !isRoot && *isolatedFlag {
-		apexConfig, err = parseApexConfig("~/.config/apex/apex.conf", nil)
+	// Scope resolution: user scope is the default for everybody (root included).
+	// System scope is selected on Android/Bionic systems, when --system is
+	// passed, or when an isolated --rootdir is requested.
+	if *isolatedFlag {
+		*systemFlag = true
+	}
+	systemScope := systemScopeActive(*systemFlag, *rootDirFlag)
+	if systemScope && *rootDirFlag != "" {
+		*systemFlag = true
+	}
+
+	apexConfig, err = parseApexConfig(defaultGlobalConfig, nil)
+	if !systemScope {
+		apexConfig, _ = parseApexConfig("~/.config/apex/apex.conf", apexConfig)
 	} else {
-		apexConfig, err = parseApexConfig(defaultGlobalConfig, nil)
+		// system scope still honours a user-local override only when not root
 		if !isRoot {
 			apexConfig, _ = parseApexConfig("~/.config/apex/apex.conf", apexConfig)
 		}
@@ -1512,14 +1562,9 @@ func main() {
 		fmt.Printf("Warning: Failed to parse apex.conf: %v\n", err)
 	}
 
-	if isRoot {
+	if systemScope {
 		ActiveConfig = apexConfig.Root
-		if *isolatedFlag {
-			if *rootDirFlag == "" {
-				fmt.Println("Error: --rootdir/-r must be provided when running as root with --isolated")
-				os.Exit(1)
-			}
-			
+		if *rootDirFlag != "" {
 			// Copy system configs into rootDir
 			os.MkdirAll(filepath.Join(*rootDirFlag, filepath.Dir(defaultGlobalConfig)), 0755)
 			copyFile(defaultGlobalConfig, filepath.Join(*rootDirFlag, defaultGlobalConfig))
@@ -1535,15 +1580,25 @@ func main() {
 	} else {
 		ActiveConfig = apexConfig.User
 	}
+	// The merge root is opt-in and never available in user scope.
+	if !systemScope || !*mergeFlag {
+		ActiveConfig.MergePath = ""
+	}
 	ActiveConfig.DownloadPath = expandTilde(ActiveConfig.DownloadPath)
 	ActiveConfig.InstallPath = expandTilde(ActiveConfig.InstallPath)
-	ActiveConfig.MergePath = expandTilde(ActiveConfig.MergePath)
+	if ActiveConfig.MergePath != "" {
+		ActiveConfig.MergePath = expandTilde(ActiveConfig.MergePath)
+	}
 	ActiveConfig.DBCacheDir = expandTilde(ActiveConfig.DBCacheDir)
 	ActiveConfig.RepoPath = expandTilde(ActiveConfig.RepoPath)
 
 	VerboseMode = *verboseFlag
 	DownloadOnlyMode = *downloadFlag
 	NoConfirmMode = *noconfirmFlag
+	SystemScope = systemScope
+	CliAPILevel = *apiLevel
+	CliArch = *archFlag
+	CliMicroArch = *maxMicroarch
 
 	if *maxMicroarch == "" && ActiveConfig.MaxMicroArch != "" {
 		*maxMicroarch = ActiveConfig.MaxMicroArch
@@ -1553,6 +1608,35 @@ func main() {
 			*apiLevel = parsedApi
 		}
 	}
+	if *apiLevelExact > 0 {
+		*apiLevel = *apiLevelExact
+	}
+
+	// --get-root-dir (-Qm): print the effective install root, or the root of a
+	// specific package when a target is given.
+	if *getRootDirFlag {
+		root := installRootFor(ActiveConfig.InstallPath, *apiLevel, *archFlag, *maxMicroarch, systemScope)
+		if len(targets) == 0 {
+			fmt.Println(root)
+			os.Exit(0)
+		}
+		localOpts := collectLocalQueryOptions(apexConfig, systemScope, *rootDirFlag, *apiLevel, *archFlag, *maxMicroarch)
+		pkgName, loc, ok := resolveLocalTarget(targets[0], localOpts)
+		if !ok {
+			fmt.Fprintln(os.Stderr, "error: target not installed:", targets[0])
+			os.Exit(1)
+		}
+		if loc != "" {
+			if info, err := os.Stat(loc); err == nil && info.IsDir() {
+				fmt.Println(loc)
+			} else {
+				fmt.Println(filepath.Dir(loc))
+			}
+			os.Exit(0)
+		}
+		fmt.Println(filepath.Join(root, pkgName))
+		os.Exit(0)
+	}
 
 	if *initMode {
 		handleInit()
@@ -1560,17 +1644,17 @@ func main() {
 	}
 
 	if *listMode {
-		localOpts := collectLocalQueryOptions(apexConfig, isRoot, *isolatedFlag, *rootDirFlag)
+		localOpts := collectLocalQueryOptions(apexConfig, systemScope, *rootDirFlag, *apiLevel, *archFlag, *maxMicroarch)
 		handleList(localOpts)
 		os.Exit(0)
 	}
 
 	if *localMode {
-		localOpts := collectLocalQueryOptions(apexConfig, isRoot, *isolatedFlag, *rootDirFlag)
+		localOpts := collectLocalQueryOptions(apexConfig, systemScope, *rootDirFlag, *apiLevel, *archFlag, *maxMicroarch)
 		if *searchFlag {
 			rootDownload := ""
-			if !isRoot && !*isolatedFlag {
-				rootDownload = apexConfig.Root.DownloadPath
+			if !systemScope {
+				rootDownload = expandTilde(apexConfig.Root.DownloadPath)
 			}
 			handleLocalSearch(targets, *nameFlag, *libFlag, localOpts, rootDownload, *apiLevelExact, *apiLevel)
 			os.Exit(0)
@@ -1641,7 +1725,7 @@ func main() {
 		}
 	}
 
-	if !isRoot && !*isolatedFlag {
+	if !SystemScope {
 		if systemRepos, err := readRepoConfig(apexConfig.Root.RepoPath, apexConfig.Root.DBCacheDir); err == nil {
 			repos = append(repos, systemRepos...)
 		}
@@ -1864,16 +1948,20 @@ func main() {
 			continue
 		}
 
-		// Check if installed locally
-		mountPoint := filepath.Join(ActiveConfig.InstallPath, selected.Name)
-		if _, err := os.Stat(mountPoint); err == nil {
-			LogV("Package %s is already installed. Skipping.", selected.Name)
+		// Check if the selected candidate is already installed in the *matching*
+		// scope. A payload mounted for another API level, architecture or
+		// microarchitecture must never satisfy this build.
+		candRoot := installRootFor(ActiveConfig.InstallPath, parseApiLevelInt(selected.ApiLevel), selected.Arch, selected.MicroArch, SystemScope)
+		if exists, versionMatch, dir := installedState(candRoot, selected.Name, selected.Version, selected.Arch, selected.MicroArch, selected.ApiLevel); exists && versionMatch {
+			LogV("Package %s is already installed at %s. Skipping.", selected.Name, dir)
 			continue // do not add to installList and don't resolve dependencies
+		} else if exists {
+			LogV("Package %s at %s has a stale version; reinstalling %s.", selected.Name, dir, selected.Version)
 		}
 
-		if !isRoot && !*isolatedFlag {
-			sysMountPoint := filepath.Join(apexConfig.Root.InstallPath, selected.Name)
-			if _, err := os.Stat(sysMountPoint); err == nil {
+		if !SystemScope {
+			sysRoot := installRootFor(apexConfig.Root.InstallPath, parseApiLevelInt(selected.ApiLevel), selected.Arch, selected.MicroArch, true)
+			if exists, versionMatch, _ := installedState(sysRoot, selected.Name, selected.Version, selected.Arch, selected.MicroArch, selected.ApiLevel); exists && versionMatch {
 				LogV("Package %s is already installed in system. Skipping.", selected.Name)
 				continue
 			}

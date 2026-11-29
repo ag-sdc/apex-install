@@ -120,7 +120,7 @@ func TestCollectLocalQueryOptionsRespectsApexSearchPathAndRootFallback(t *testin
 
 	t.Setenv("APEX_SEARCH_PATH", "/custom/a:/custom/b")
 
-	opts := collectLocalQueryOptions(cfg, false, false, "")
+	opts := collectLocalQueryOptions(cfg, false, "", 0, "", "")
 	wantInstall := []string{"/custom/a", "/custom/b", "/tmp/user-mnt", "/apex"}
 	if len(opts.installPaths) != len(wantInstall) {
 		t.Fatalf("installPaths = %v, want %v", opts.installPaths, wantInstall)
@@ -131,7 +131,7 @@ func TestCollectLocalQueryOptionsRespectsApexSearchPathAndRootFallback(t *testin
 		}
 	}
 
-	isolatedOpts := collectLocalQueryOptions(cfg, false, true, "/chroot")
+	isolatedOpts := collectLocalQueryOptions(cfg, true, "/chroot", 0, "", "")
 	wantIso := []string{"/custom/a", "/custom/b", "/chroot/apex", "/tmp/user-mnt"}
 	if len(isolatedOpts.installPaths) != len(wantIso) {
 		t.Fatalf("isolated installPaths = %v, want %v", isolatedOpts.installPaths, wantIso)
@@ -139,6 +139,17 @@ func TestCollectLocalQueryOptionsRespectsApexSearchPathAndRootFallback(t *testin
 	for i := range wantIso {
 		if isolatedOpts.installPaths[i] != wantIso[i] {
 			t.Errorf("isolated installPaths[%d] = %q, want %q", i, isolatedOpts.installPaths[i], wantIso[i])
+		}
+	}
+
+	scopedOpts := collectLocalQueryOptions(cfg, false, "", 32, "x86_64", "i486")
+	wantScoped := []string{"/custom/a", "/custom/b", "/tmp/user-mnt/32/x86_64/i486", "/tmp/user-mnt", "/apex"}
+	if len(scopedOpts.installPaths) != len(wantScoped) {
+		t.Fatalf("scoped installPaths = %v, want %v", scopedOpts.installPaths, wantScoped)
+	}
+	for i := range wantScoped {
+		if scopedOpts.installPaths[i] != wantScoped[i] {
+			t.Errorf("scoped installPaths[%d] = %q, want %q", i, scopedOpts.installPaths[i], wantScoped[i])
 		}
 	}
 }

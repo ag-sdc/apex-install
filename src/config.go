@@ -58,7 +58,7 @@ func parseApexConfig(path string, baseConfig *ApexConfig) (*ApexConfig, error) {
 				MountMode:    "auto",
 				DownloadPath: "/opt/apex",
 				InstallPath:  "/apex",
-				MergePath:    "/apex",
+				MergePath:    "", // merge root is opt-in via --merge
 				DBCacheDir:   "/var/cache/apex/sync",
 				RepoPath:     filepath.Join(Sysconfdir, "apex", "repo.conf"),
 			},
@@ -66,7 +66,7 @@ func parseApexConfig(path string, baseConfig *ApexConfig) (*ApexConfig, error) {
 				MountMode:    "auto",
 				DownloadPath: "~/.apex/opt",
 				InstallPath:  "~/.apex/mnt",
-				MergePath:    "~/.apex",
+				MergePath:    "", // user scope never merges
 				DBCacheDir:   "~/.cache/apex/sync",
 				RepoPath:     "~/.config/apex/repo.conf",
 			},

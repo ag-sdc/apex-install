@@ -48,8 +48,18 @@ Skip interactive prompts (e.g. provider pickers) and auto-select defaults.
 .B \-\-verbose
 Enable verbose output for debugging.
 .TP
-.B \-\-isolated
-Run in isolated mode for build environments, keeping everything local to the rootdir.
+.B \-\-system
+Force system scope (/apex). By default apexm uses the unprivileged user scope
+(~/.apex/mnt/<api>/<arch>/<microarch>) even when running as root; system scope
+is only selected automatically on Android or Bionic systems.
+.TP
+.B \-\-merge
+Build the merged symlink farm in merge_path. Merging is off by default, and is
+never available in user scope.
+.TP
+.B \-Qm, \-\-get-root-dir
+Print the effective install root for the current --api-level/--arch/--max-microarch
+combination, or the root directory of the given package.
 .TP
 .BI \-\-rootdir " path"
 Specify the base directory for APEX storage and mounts (default is /apex for root, ~/.apex for user).

@@ -186,7 +186,7 @@ func downloadPackage(cand *PackageCandidate) error {
 		return fmt.Errorf("failed to download package: %s", resp.Status)
 	}
 
-	targetDir := filepath.Join(ActiveConfig.DownloadPath, fmt.Sprintf("%s@%s.apex", cand.Name, cand.Version))
+	targetDir := pkgDownloadDir(cand)
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory %s: %v", targetDir, err)
 	}
@@ -209,7 +209,7 @@ func downloadPackage(cand *PackageCandidate) error {
 }
 
 func extractAndInstall(cand *PackageCandidate) error {
-	targetDir := filepath.Join(ActiveConfig.DownloadPath, fmt.Sprintf("%s@%s.apex", cand.Name, cand.Version))
+	targetDir := pkgDownloadDir(cand)
 	tmpFile := filepath.Join(targetDir, "pkg.zip")
 
 	if _, err := os.Stat(tmpFile); err == nil {
@@ -230,7 +230,7 @@ func extractAndInstall(cand *PackageCandidate) error {
 		}
 	}
 
-	return installLocalApex(cand.Name, targetDir)
+	return installLocalApex(cand.Name, targetDir, placementFromCandidate(cand))
 }
 
 func downloadAndExtract(cand *PackageCandidate) error {
@@ -244,13 +244,43 @@ func downloadAndExtract(cand *PackageCandidate) error {
 	return extractAndInstall(cand)
 }
 
-func installLocalApex(pkgName, targetDir string) error {
+// pkgPlacement carries the scope information needed to pick the mount directory
+// for a package.
+type pkgPlacement struct {
+	Arch        string
+	MicroArch   string
+	APILevel    string
+	Version     string
+	DownloadDir string
+}
+
+func pkgDownloadDir(cand *PackageCandidate) string {
+	return filepath.Join(ActiveConfig.DownloadPath,
+		downloadDirName(cand.Name, cand.Version, cand.Arch, cand.MicroArch, cand.ApiLevel))
+}
+
+func placementFromCandidate(cand *PackageCandidate) pkgPlacement {
+	return pkgPlacement{
+		Arch:        cand.Arch,
+		MicroArch:   cand.MicroArch,
+		APILevel:    cand.ApiLevel,
+		Version:     cand.Version,
+		DownloadDir: filepath.Base(pkgDownloadDir(cand)),
+	}
+}
+
+func installLocalApex(pkgName, targetDir string, place pkgPlacement) error {
 	payloadImg := filepath.Join(targetDir, "apex_payload.img")
 	if _, err := os.Stat(payloadImg); err != nil {
 		return fmt.Errorf("apex_payload.img not found in %s", targetDir)
 	}
 
-	mountPoint := filepath.Join(ActiveConfig.InstallPath, pkgName)
+	if place.Arch == "" {
+		place.Arch = detectPkgArch(targetDir)
+	}
+	apiLevel := parseApiLevelInt(place.APILevel)
+	root := installRootFor(ActiveConfig.InstallPath, apiLevel, place.Arch, place.MicroArch, SystemScope)
+	mountPoint := filepath.Join(root, pkgMountName(place.Arch, place.MicroArch, pkgName))
 	os.MkdirAll(mountPoint, 0755)
 
 	var err error
@@ -296,7 +326,18 @@ func installLocalApex(pkgName, targetDir string) error {
 		}
 	}
 
-	createSymlinks(pkgName)
+	if ActiveConfig.MergePath != "" {
+		createSymlinks(mountPoint, pkgName)
+	}
+
+	writeApexMeta(mountPoint, &apexMeta{
+		Name:        pkgName,
+		Version:     place.Version,
+		Arch:        place.Arch,
+		MicroArch:   place.MicroArch,
+		APILevel:    place.APILevel,
+		DownloadDir: place.DownloadDir,
+	})
 	return nil
 }
 
@@ -348,7 +389,10 @@ func unlinkContents(srcDir, destDir string) {
 
 func uninstallApex(pkgName string) error {
 	LogV("Uninstalling previous version of %s...", pkgName)
-	mountPoint := filepath.Join(ActiveConfig.InstallPath, pkgName)
+	mountPoint, found := findInstalledPkgDir(installedSearchRoots(0, "", ""), pkgName)
+	if !found {
+		mountPoint = filepath.Join(ActiveConfig.InstallPath, pkgName)
+	}
 	mergePoint := ActiveConfig.MergePath
 
 	// 1. Surgical unlinking using manifest if present
@@ -373,20 +417,22 @@ func uninstallApex(pkgName string) error {
 	if _, err := os.Stat(includesSrc); os.IsNotExist(err) {
 		includesSrc = filepath.Join(mountPoint, "include") // Fallback
 	}
-	unlinkContents(includesSrc, filepath.Join(mergePoint, "include"))
-	unlinkContents(filepath.Join(mountPoint, "lib"), filepath.Join(mergePoint, "lib"))
-	unlinkContents(filepath.Join(mountPoint, "lib64"), filepath.Join(mergePoint, "lib64"))
-	unlinkContents(filepath.Join(mountPoint, "lib64"), filepath.Join(mergePoint, "lib"))
+	if mergePoint != "" {
+		unlinkContents(includesSrc, filepath.Join(mergePoint, "include"))
+		unlinkContents(filepath.Join(mountPoint, "lib"), filepath.Join(mergePoint, "lib"))
+		unlinkContents(filepath.Join(mountPoint, "lib64"), filepath.Join(mergePoint, "lib64"))
+		unlinkContents(filepath.Join(mountPoint, "lib64"), filepath.Join(mergePoint, "lib"))
 
-	pkgConfigDash := filepath.Join(mountPoint, "lib", "pkg-config")
-	if stat, err := os.Stat(pkgConfigDash); err == nil && stat.IsDir() {
-		unlinkContents(pkgConfigDash, filepath.Join(mergePoint, "lib", "pkgconfig"))
+		pkgConfigDash := filepath.Join(mountPoint, "lib", "pkg-config")
+		if stat, err := os.Stat(pkgConfigDash); err == nil && stat.IsDir() {
+			unlinkContents(pkgConfigDash, filepath.Join(mergePoint, "lib", "pkgconfig"))
+		}
+		unlinkContents(filepath.Join(mountPoint, "lib", "pkgconfig"), filepath.Join(mergePoint, "lib", "pkgconfig"))
+		unlinkContents(filepath.Join(mountPoint, "lib64", "pkgconfig"), filepath.Join(mergePoint, "lib", "pkgconfig"))
+		unlinkContents(filepath.Join(mountPoint, "share", "pkgconfig"), filepath.Join(mergePoint, "share", "pkgconfig"))
+		unlinkContents(filepath.Join(mountPoint, "bin"), filepath.Join(mergePoint, "bin"))
+		unlinkContents(filepath.Join(mountPoint, "share"), filepath.Join(mergePoint, "share"))
 	}
-	unlinkContents(filepath.Join(mountPoint, "lib", "pkgconfig"), filepath.Join(mergePoint, "lib", "pkgconfig"))
-	unlinkContents(filepath.Join(mountPoint, "lib64", "pkgconfig"), filepath.Join(mergePoint, "lib", "pkgconfig"))
-	unlinkContents(filepath.Join(mountPoint, "share", "pkgconfig"), filepath.Join(mergePoint, "share", "pkgconfig"))
-	unlinkContents(filepath.Join(mountPoint, "bin"), filepath.Join(mergePoint, "bin"))
-	unlinkContents(filepath.Join(mountPoint, "share"), filepath.Join(mergePoint, "share"))
 
 	exec.Command("umount", mountPoint).Run()
 	exec.Command("fusermount", "-u", mountPoint).Run()
@@ -409,8 +455,7 @@ func uninstallApex(pkgName string) error {
 	return nil
 }
 
-func createSymlinks(pkgName string) {
-	mountPoint := filepath.Join(ActiveConfig.InstallPath, pkgName)
+func createSymlinks(mountPoint, pkgName string) {
 	mergePoint := ActiveConfig.MergePath
 	var manifest []string
 
@@ -697,12 +742,12 @@ func installLocalPackageFile(pkg *LocalPackageFile) error {
 		uninstallApex(pkg.Name)
 	}
 
-	ext := "apex"
-	if pkg.IsCapex {
-		ext = "capex"
+	apiStr := ""
+	if CliAPILevel > 0 {
+		apiStr = strconv.Itoa(CliAPILevel)
 	}
-
-	targetDir := filepath.Join(ActiveConfig.DownloadPath, fmt.Sprintf("%s@%s.%s", pkg.Name, pkg.Version, ext))
+	targetDir := filepath.Join(ActiveConfig.DownloadPath,
+		downloadDirName(pkg.Name, pkg.Version, CliArch, CliMicroArch, apiStr))
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory %s: %v", targetDir, err)
 	}
@@ -720,7 +765,13 @@ func installLocalPackageFile(pkg *LocalPackageFile) error {
 		os.Remove(originalApex)
 	}
 
-	return installLocalApex(pkg.Name, targetDir)
+	return installLocalApex(pkg.Name, targetDir, pkgPlacement{
+		Arch:        CliArch,
+		MicroArch:   CliMicroArch,
+		APILevel:    apiStr,
+		Version:     pkg.Version,
+		DownloadDir: filepath.Base(targetDir),
+	})
 }
 
 func handleUpgrade(targets []string) {
