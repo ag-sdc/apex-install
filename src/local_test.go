@@ -120,36 +120,37 @@ func TestCollectLocalQueryOptionsRespectsApexSearchPathAndRootFallback(t *testin
 
 	t.Setenv("APEX_SEARCH_PATH", "/custom/a:/custom/b")
 
-	opts := collectLocalQueryOptions(cfg, false, "", 0, "", "")
-	wantInstall := []string{"/custom/a", "/custom/b", "/tmp/user-mnt", "/apex"}
-	if len(opts.installPaths) != len(wantInstall) {
-		t.Fatalf("installPaths = %v, want %v", opts.installPaths, wantInstall)
-	}
-	for i := range wantInstall {
-		if opts.installPaths[i] != wantInstall[i] {
-			t.Errorf("installPaths[%d] = %q, want %q", i, opts.installPaths[i], wantInstall[i])
+	// foreignUserScopeRoots() may add other accounts' scopes, so entries are
+	// asserted as an ordered subsequence rather than an exact prefix.
+	assertPrefix := func(got, want []string, label string) {
+		t.Helper()
+		pos := 0
+		for _, w := range want {
+			found := false
+			for pos < len(got) {
+				if got[pos] == w {
+					found = true
+					pos++
+					break
+				}
+				pos++
+			}
+			if !found {
+				t.Errorf("%s = %v, missing %q in order", label, got, w)
+				return
+			}
 		}
 	}
+
+	opts := collectLocalQueryOptions(cfg, false, "", 0, "", "")
+	wantInstall := []string{"/custom/a", "/custom/b", "/tmp/user-mnt", "/apex"}
+	assertPrefix(opts.installPaths, wantInstall, "installPaths")
 
 	isolatedOpts := collectLocalQueryOptions(cfg, true, "/chroot", 0, "", "")
 	wantIso := []string{"/custom/a", "/custom/b", "/chroot/apex", "/tmp/user-mnt"}
-	if len(isolatedOpts.installPaths) != len(wantIso) {
-		t.Fatalf("isolated installPaths = %v, want %v", isolatedOpts.installPaths, wantIso)
-	}
-	for i := range wantIso {
-		if isolatedOpts.installPaths[i] != wantIso[i] {
-			t.Errorf("isolated installPaths[%d] = %q, want %q", i, isolatedOpts.installPaths[i], wantIso[i])
-		}
-	}
+	assertPrefix(isolatedOpts.installPaths, wantIso, "isolated installPaths")
 
 	scopedOpts := collectLocalQueryOptions(cfg, false, "", 32, "x86_64", "i486")
 	wantScoped := []string{"/custom/a", "/custom/b", "/tmp/user-mnt/32/x86_64/i486", "/tmp/user-mnt", "/apex"}
-	if len(scopedOpts.installPaths) != len(wantScoped) {
-		t.Fatalf("scoped installPaths = %v, want %v", scopedOpts.installPaths, wantScoped)
-	}
-	for i := range wantScoped {
-		if scopedOpts.installPaths[i] != wantScoped[i] {
-			t.Errorf("scoped installPaths[%d] = %q, want %q", i, scopedOpts.installPaths[i], wantScoped[i])
-		}
-	}
+	assertPrefix(scopedOpts.installPaths, wantScoped, "scoped installPaths")
 }

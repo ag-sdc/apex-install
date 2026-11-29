@@ -417,6 +417,12 @@ func collectLocalQueryOptions(apexConfig *ApexConfig, systemScope bool, rootDir 
 	}
 	appendUniqueExpandedPath(&opts.dbCacheDirs, seenCache, ActiveConfig.DBCacheDir)
 
+	if !systemScope {
+		for _, p := range foreignUserScopeRoots() {
+			appendUniqueExpandedPath(&opts.installPaths, seenInstall, p)
+		}
+	}
+
 	if !systemScope && apexConfig != nil {
 		appendUniqueExpandedPath(&opts.installPaths, seenInstall, apexConfig.Root.InstallPath)
 		appendUniqueExpandedPath(&opts.mergePaths, seenMerge, apexConfig.Root.MergePath)
@@ -1642,6 +1648,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error: target not installed:", targets[0])
 			os.Exit(1)
 		}
+		// Prefer the copy that belongs to the requested scope, so a package
+		// installed for another API level or architecture never wins.
+		if scopedDir, found := findInstalledPkgDir([]string{root}, pkgName); found {
+			fmt.Println(scopedDir)
+			os.Exit(0)
+		}
 		if loc != "" {
 			if info, err := os.Stat(loc); err == nil && info.IsDir() {
 				fmt.Println(loc)
@@ -1732,19 +1744,45 @@ func main() {
 		os.Exit(1)
 	}
 
-	repos, err := readRepoConfig(ActiveConfig.RepoPath, ActiveConfig.DBCacheDir)
-	if err != nil || len(repos) == 0 {
-		repos, err = readRepoConfig("repo.conf", ActiveConfig.DBCacheDir)
-		if err != nil || len(repos) == 0 {
-			fmt.Println("Failed to read repo config or no repositories defined")
-			os.Exit(1)
+	// Repositories are configured globally: the scope only decides where
+	// packages are installed and which database cache is written. A missing
+	// per-user repo.conf must never hide /etc/apex/repo.conf, which is what a
+	// workflow writes when it only cares about the system configuration.
+	var repos []*RepoConfig
+	seenRepoURL := make(map[string]bool)
+	addRepos := func(list []*RepoConfig) {
+		for _, r := range list {
+			if r == nil || r.URL == "" || seenRepoURL[r.URL] {
+				continue
+			}
+			seenRepoURL[r.URL] = true
+			repos = append(repos, r)
 		}
 	}
 
-	if !SystemScope {
-		if systemRepos, err := readRepoConfig(apexConfig.Root.RepoPath, apexConfig.Root.DBCacheDir); err == nil {
-			repos = append(repos, systemRepos...)
+	if userRepos, err := readRepoConfig(ActiveConfig.RepoPath, ActiveConfig.DBCacheDir); err == nil {
+		addRepos(userRepos)
+	} else {
+		LogV("No user repository config at %s: %v", ActiveConfig.RepoPath, err)
+	}
+
+	if !SystemScope && apexConfig != nil {
+		// System repositories are inherited by the user scope; their databases
+		// are synced into the active (user) cache.
+		if systemRepos, err := readRepoConfig(apexConfig.Root.RepoPath, ActiveConfig.DBCacheDir); err == nil {
+			addRepos(systemRepos)
 		}
+	}
+
+	if len(repos) == 0 {
+		if fallback, err := readRepoConfig("repo.conf", ActiveConfig.DBCacheDir); err == nil {
+			addRepos(fallback)
+		}
+	}
+
+	if len(repos) == 0 {
+		fmt.Println("Failed to read repo config or no repositories defined")
+		os.Exit(1)
 	}
 
 	if *updateFlag {

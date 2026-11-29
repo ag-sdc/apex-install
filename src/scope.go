@@ -358,6 +358,11 @@ func installedSearchRoots(apiLevel int, arch, march string) []string {
 	}
 	add(installRootFor(ActiveConfig.InstallPath, apiLevel, arch, march, SystemScope))
 	add(ActiveConfig.InstallPath)
+	// Other accounts' user scopes are closer to the active scope than the
+	// legacy /apex tree, which on a build host is usually a leftover.
+	for _, p := range foreignUserScopeRoots() {
+		add(p)
+	}
 	if !SystemScope {
 		add(installRootFor("/apex", 0, "", "", true))
 	}
@@ -414,4 +419,36 @@ func initDirectories() []string {
 		out = append(out, d)
 	}
 	return out
+}
+
+// foreignUserScopeRoots lists the user-scope install roots of other local
+// accounts. A build container often installs a host tool as root and then
+// builds as an unprivileged user (or the reverse); the payloads are identical,
+// so lookups fall back to those scopes while installs stay per-user.
+func foreignUserScopeRoots() []string {
+	if SystemScope || isAndroidSystem() || isBionicUserland() {
+		return nil
+	}
+	var roots []string
+	candidates := []string{"/root/.apex/mnt"}
+	if homes, err := filepath.Glob("/home/*/.apex/mnt"); err == nil {
+		candidates = append(candidates, homes...)
+	}
+	self := ""
+	if home, err := os.UserHomeDir(); err == nil {
+		self = filepath.Join(home, ".apex", "mnt")
+	}
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		if c == "" || c == self || seen[c] {
+			continue
+		}
+		if info, err := os.Stat(c); err != nil || !info.IsDir() {
+			continue
+		}
+		seen[c] = true
+		roots = append(roots, c)
+	}
+	sort.Strings(roots)
+	return roots
 }
