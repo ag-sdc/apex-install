@@ -65,6 +65,19 @@ var archTokens = map[string]bool{
 
 var microArchTokenRe = regexp.MustCompile(`^(v?[0-9]+([._][0-9]+)*|i[3-6]86|native)$`)
 
+// normalizeMicroArch canonicalises microarchitecture spellings so that "2",
+// "v2" and "v2_0" all map onto the same scope directory.
+func normalizeMicroArch(m string) string {
+	m = sanitizeSegment(m)
+	if m == "" {
+		return ""
+	}
+	if regexp.MustCompile(`^[0-9]+([._][0-9]+)*$`).MatchString(m) {
+		m = "v" + m
+	}
+	return strings.ReplaceAll(m, ".", "_")
+}
+
 func sanitizeSegment(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.ReplaceAll(s, "/", "_")
@@ -86,7 +99,7 @@ func installRootFor(base string, api int, arch, march string, system bool) strin
 	if a := sanitizeSegment(arch); a != "" {
 		segs = append(segs, a)
 	}
-	if m := sanitizeSegment(march); m != "" {
+	if m := normalizeMicroArch(march); m != "" {
 		segs = append(segs, m)
 	}
 	return filepath.Join(segs...)
@@ -96,7 +109,7 @@ func installRootFor(base string, api int, arch, march string, system bool) strin
 // <arch>[.<microarch>].<org>.<name>
 func pkgMountName(arch, march, name string) string {
 	a := sanitizeSegment(arch)
-	m := sanitizeSegment(march)
+	m := normalizeMicroArch(march)
 	switch {
 	case a != "" && m != "":
 		return a + "." + m + "." + name
@@ -138,7 +151,7 @@ func downloadDirName(name, version, arch, march, api string) string {
 	if a := sanitizeSegment(arch); a != "" {
 		meta = a
 	}
-	if m := sanitizeSegment(march); m != "" {
+	if m := normalizeMicroArch(march); m != "" {
 		if meta != "" {
 			meta += "." + m
 		} else {
@@ -377,4 +390,28 @@ func parseScopeMeta(meta string) (arch, march, api string) {
 		march = strings.Join(parts[1:], ".")
 	}
 	return arch, march, api
+}
+
+// initDirectories lists every directory the active scope needs: the effective
+// install root (API/arch/microarch scoped in user scope), the download cache,
+// the repository database cache and the merge root when merging is enabled.
+func initDirectories() []string {
+	root := installRootFor(ActiveConfig.InstallPath, CliAPILevel, CliArch, CliMicroArch, SystemScope)
+	dirs := []string{root, filepath.Join(root, ".installed"), ActiveConfig.DownloadPath, ActiveConfig.DBCacheDir}
+	if ActiveConfig.MergePath != "" {
+		dirs = append(dirs, ActiveConfig.MergePath)
+	}
+	if dir := filepath.Dir(ActiveConfig.RepoPath); dir != "" && dir != "." {
+		dirs = append(dirs, dir)
+	}
+	seen := map[string]bool{}
+	out := dirs[:0]
+	for _, d := range dirs {
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
 }

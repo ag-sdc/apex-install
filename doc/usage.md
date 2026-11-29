@@ -32,7 +32,7 @@ apexm <operation> [options] [targets...]
 | `download` | `-Sd` | Download packages without installing or mounting them. |
 | `local` | `-Q` | Query locally installed packages matching the target library. |
 | `list` | `--list` | List all installed packages. |
-| `init` | `--init` | Re-mount all previously installed packages (useful after a reboot). |
+| `init` | `--init` | Create the scope directories (install root, download and db caches) and re-mount all previously installed packages (useful after a reboot). |
 
 ## Target Syntax & Version Pinning
 

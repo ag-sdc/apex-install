@@ -275,8 +275,24 @@ func preProcessArgs() {
 
 func handleInit() {
 	LogV("Re-initializing installed APEXes...")
+
+	// --init also provisions the scope: the effective install root (which carries
+	// the API level, architecture and microarchitecture in user scope), the
+	// download cache and the repository database cache.
+	for _, dir := range initDirectories() {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			fmt.Printf("Failed to create %s: %v\n", dir, err)
+			os.Exit(1)
+		}
+		LogV("Prepared %s", dir)
+	}
+
 	entries, err := os.ReadDir(ActiveConfig.DownloadPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			LogV("No downloads to re-initialize in %s", ActiveConfig.DownloadPath)
+			return
+		}
 		fmt.Printf("Failed to read download path: %v\n", err)
 		os.Exit(1)
 	}
