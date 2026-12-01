@@ -1901,8 +1901,15 @@ func main() {
 					}
 				}
 			} else {
-				// Package mode: target is a package name directly, but also check aliases
+				// Package mode: target is a package name directly, but also check the
+				// repository providers index. Provider entries are keyed by the bare
+				// claimed name (e.g. "liblog.dev", "logging.headers"), which is what
+				// recipes put in depends/makedepends; the "alias:" form is only one of
+				// several shapes the index may carry, so all are consulted.
 				searchPkgs = []string{targetName}
+				if pkgs, ok := cache.Providers[targetName]; ok {
+					searchPkgs = append(searchPkgs, pkgs...)
+				}
 				if pkgs, ok := cache.Providers["alias:"+targetName]; ok {
 					searchPkgs = append(searchPkgs, pkgs...)
 				}
